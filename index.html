@@ -1,0 +1,1501 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>一念 - 极简思维导图</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --grid-color: rgba(255, 255, 255, 0.05);
+            --node-blue: #3b82f6;
+            --node-yellow: #eab308;
+            --node-red: #ef4444;
+            --node-gray: #4b5563;
+        }
+
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: var(--bg-color);
+            background-image: 
+                linear-gradient(var(--grid-color) 1px, transparent 1px),
+                linear-gradient(90deg, var(--grid-color) 1px, transparent 1px);
+            background-size: 40px 40px;
+            color: #fff;
+            font-family: 'Inter', system-ui, sans-serif;
+            user-select: none;
+        }
+
+        #app {
+            position: relative;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* 连线画布 */
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none;
+            z-index: 0;
+            filter: drop-shadow(0 0 8px rgba(59, 130, 246, 0.5));
+        }
+
+        /* 节点基础样式 */
+        .node {
+            position: absolute;
+            min-width: 100px;
+            padding: 12px 24px;
+            border-radius: 12px;
+            background: rgba(30, 41, 59, 0.9);
+            border: 2px solid var(--node-blue);
+            color: white;
+            font-weight: 600;
+            text-align: center;
+            cursor: grab;
+            z-index: 10;
+            transform: translate(-50%, -50%);
+            box-shadow: 0 0 15px rgba(59, 130, 246, 0.2);
+            transition: box-shadow 0.3s ease, transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+            backdrop-filter: blur(4px);
+        }
+
+        .node.pop-in {
+            animation: popIn 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+        }
+
+        @keyframes popIn {
+            from { transform: translate(-50%, -50%) scale(0); opacity: 0; }
+            to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+        }
+
+        .node:active {
+            cursor: grabbing;
+            transform: translate(-50%, -50%) scale(0.95);
+        }
+
+        /* 连线手柄 */
+        .link-handle {
+            position: absolute;
+            top: 50%;
+            right: -10px;
+            width: 24px;
+            height: 24px;
+            background: rgba(255, 255, 255, 0.2);
+            border: 2px solid white;
+            border-radius: 50%;
+            transform: translateY(-50%) scale(0.6);
+            opacity: 0;
+            pointer-events: none;
+            transition: transform 0.2s, background 0.2s, opacity 0.15s;
+            cursor: crosshair;
+            z-index: 20;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .link-handle::after {
+            content: '+';
+            font-size: 14px;
+            line-height: 1;
+            color: white;
+        }
+
+        .node:hover .link-handle, 
+        .node.selected .link-handle,
+        .link-handle:hover,
+        .link-handle.dragging {
+            transform: translateY(-50%) scale(1);
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .link-handle:hover {
+            background: var(--node-blue);
+            box-shadow: 0 0 10px var(--node-blue);
+        }
+
+        /* 颜色状态 */
+        .node.color-blue { background-color: var(--node-blue); border-color: var(--node-blue); box-shadow: 0 4px 20px rgba(59, 130, 246, 0.4); }
+        .node.color-yellow { background-color: var(--node-yellow); border-color: var(--node-yellow); color: #000; box-shadow: 0 4px 20px rgba(234, 179, 8, 0.4); }
+        .node.color-red { background-color: var(--node-red); border-color: var(--node-red); box-shadow: 0 4px 25px rgba(239, 68, 68, 0.5); animation: pulse-urgent 2s infinite; }
+        .node.status-completed { border-color: var(--node-gray); background: #1f2937; color: #6b7280; text-decoration: line-through; box-shadow: none; opacity: 0.8; }
+
+        @keyframes pulse-urgent {
+            0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+            70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+        }
+
+        .node-input {
+            background: transparent; border: none; color: white; font-size: inherit; font-weight: inherit; text-align: center; width: 100%; outline: none; font-family: inherit; padding: 0; margin: 0;
+        }
+        .node .content { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .node.dimmed { opacity: 0.05; filter: blur(2px); transition: all 0.3s; }
+        .node.related { z-index: 50; transform: translate(-50%, -50%) scale(1.06); }
+        .node.selected { z-index: 60; transform: translate(-50%, -50%) scale(1.1); }
+        .node.is-hidden { display: none !important; }
+
+        .collapse-toggle {
+            position: absolute;
+            top: 50%;
+            left: -10px;
+            width: 22px;
+            height: 22px;
+            background: rgba(255, 255, 255, 0.2);
+            border: 2px solid white;
+            border-radius: 50%;
+            transform: translateY(-50%) scale(0.6);
+            opacity: 0;
+            pointer-events: none;
+            transition: transform 0.2s, background 0.2s, opacity 0.15s;
+            cursor: pointer;
+            z-index: 20;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+        }
+
+        .collapse-toggle::after {
+            content: '▾';
+            font-size: 14px;
+            line-height: 1;
+            color: white;
+            transform: translateY(-1px);
+        }
+
+        .node.collapsed .collapse-toggle::after {
+            content: '▸';
+            transform: translateY(-1px) translateX(1px);
+        }
+
+        .node:hover .collapse-toggle,
+        .node.selected .collapse-toggle,
+        .collapse-toggle:hover {
+            transform: translateY(-50%) scale(1);
+            opacity: 1;
+            pointer-events: auto;
+        }
+        
+        #tips {
+            position: fixed; bottom: max(20px, env(safe-area-inset-bottom)); left: 20px; right: 20px;
+            color: rgba(255,255,255,0.4); font-size: 12px; pointer-events: none; z-index: 100; text-align: center; white-space: normal; line-height: 1.5;
+        }
+
+        /* UI Panels */
+        .ui-panel {
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(30, 41, 59, 0.95); border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 16px; padding: 24px; z-index: 200; box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+            backdrop-filter: blur(10px); min-width: 320px; text-align: center;
+        }
+        .ui-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8); z-index: 199; backdrop-filter: blur(5px);
+        }
+        .hidden { display: none !important; }
+        
+        .btn {
+            background: var(--node-blue); color: white; padding: 10px 20px; border-radius: 8px;
+            font-weight: 600; cursor: pointer; border: none; width: 100%; margin-top: 10px;
+            transition: opacity 0.2s;
+        }
+        .btn:hover { opacity: 0.9; }
+        .btn-secondary { background: rgba(255,255,255,0.1); }
+        .input-field {
+            width: 100%; padding: 12px; margin-bottom: 12px; background: rgba(0,0,0,0.3);
+            border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;
+        }
+
+        #user-badge {
+            position: fixed; top: 20px; right: 20px; z-index: 100;
+            background: rgba(30, 41, 59, 0.8); padding: 8px 16px; border-radius: 20px;
+            cursor: pointer; border: 1px solid rgba(255,255,255,0.1);
+            display: flex; align-items: center; gap: 8px;
+        }
+
+        @media (max-width: 768px) {
+            body, html { overscroll-behavior: none; touch-action: none; }
+            .node { padding: 10px 16px; min-width: 80px; font-size: 14px; touch-action: none; max-width: calc(100vw - 32px); }
+            .link-handle { width: 32px; height: 32px; right: -16px; }
+            #tips { font-size: 11px; bottom: max(30px, env(safe-area-inset-bottom)); background: rgba(15, 23, 42, 0.8); padding: 8px; border-radius: 8px; backdrop-filter: blur(4px); }
+        }
+    </style>
+</head>
+<body>
+
+<div id="app">
+    <canvas id="connections"></canvas>
+    <div id="nodes-layer"></div>
+    
+    <div id="tips">
+        双击空白处: 新建 | 拖拽右侧圆点: 连线 | 双击节点: 改名 | 三击: 改色 | 右键: 完成
+    </div>
+
+    <!-- 用户徽章 -->
+<div id="user-badge" class="hidden" onclick="toggleProfile()">
+        <span id="user-username">加载中...</span>
+        <span id="pro-badge" class="hidden text-xs bg-yellow-500 text-black px-1 rounded">PRO</span>
+    </div>
+</div>
+
+<!-- 登录/注册 Modal -->
+<div id="auth-overlay" class="ui-overlay">
+    <!-- Login View -->
+    <div id="login-view" class="ui-panel">
+        <h2 class="text-2xl font-bold mb-6">欢迎回来</h2>
+        <input type="email" id="login-email" placeholder="邮箱" class="input-field">
+        <input type="password" id="login-password" placeholder="密码" class="input-field">
+        <button onclick="handleLogin()" class="btn">登录</button>
+        <div class="mt-4 text-sm text-gray-400">
+            没有账号？ <span class="text-blue-400 cursor-pointer hover:text-white" onclick="switchAuthView('register')">立即注册</span>
+        </div>
+        <p id="login-msg" class="mt-4 text-red-400 text-sm"></p>
+    </div>
+
+    <!-- Register View -->
+    <div id="register-view" class="ui-panel hidden">
+        <h2 class="text-2xl font-bold mb-6">注册账号</h2>
+        <input type="email" id="reg-email" placeholder="邮箱" class="input-field">
+        <input type="password" id="reg-password" placeholder="密码 (至少6位)" class="input-field">
+        <input type="password" id="reg-confirm-password" placeholder="确认密码" class="input-field">
+        
+        <button onclick="handleRegister()" class="btn">注册</button>
+        <div class="mt-4 text-sm text-gray-400">
+            已有账号？ <span class="text-blue-400 cursor-pointer hover:text-white" onclick="switchAuthView('login')">去登录</span>
+        </div>
+        <p id="reg-msg" class="mt-4 text-red-400 text-sm"></p>
+    </div>
+</div>
+
+<!-- 个人中心/后台管理 Modal -->
+<div id="profile-modal" class="ui-overlay hidden">
+    <div class="ui-panel" style="max-width: 400px;">
+        <div class="flex justify-between items-center mb-6">
+            <h2 class="text-xl font-bold">账号管理</h2>
+            <button onclick="toggleProfile()" class="text-gray-400 hover:text-white">✕</button>
+        </div>
+        
+        <div class="mb-4">
+             <div class="text-sm text-gray-400 mb-1">当前账号</div>
+             <div id="modal-email" class="text-lg font-mono bg-gray-800 p-2 rounded text-center"></div>
+             <div id="modal-status" class="text-xs mt-1 text-green-400"></div>
+        </div>
+
+        <div class="grid gap-3">
+            <button id="upgrade-btn" onclick="showPaymentModal()" class="btn bg-gradient-to-r from-yellow-600 to-yellow-500 border-none">
+                👑 升级 PRO 会员
+            </button>
+            
+            <button id="admin-btn" onclick="showAdminPanel()" class="btn bg-gray-700 hidden">
+                🛠️ 用户管理（管理员）
+            </button>
+
+            <button onclick="showChangePwd()" class="btn btn-secondary">
+                🔒 修改密码
+            </button>
+            
+            <button onclick="handleLogout()" class="btn btn-secondary text-red-400 border border-red-900/30">
+                退出登录
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- 支付 Modal -->
+<div id="payment-modal" class="ui-overlay hidden">
+    <div class="ui-panel" style="max-width: 360px;">
+        <div class="flex justify-between items-center mb-6">
+            <h2 class="text-xl font-bold text-yellow-500">升级 PRO</h2>
+            <button onclick="document.getElementById('payment-modal').classList.add('hidden')" class="text-gray-400 hover:text-white">✕</button>
+        </div>
+        <div class="text-left text-sm text-gray-300 mb-6 space-y-2">
+            <p>✅ 无限节点数量</p>
+            <p>✅ 云端加密同步</p>
+            <p>✅ 优先技术支持</p>
+        </div>
+        <div class="grid grid-cols-1 gap-3">
+            <button onclick="mockPayment('alipay')" class="btn bg-[#1677FF] hover:bg-blue-600 flex items-center justify-center gap-2 py-3">
+                <span>支付宝支付</span> <span class="bg-white/20 px-2 rounded text-xs">¥5.00/月</span>
+            </button>
+            <button onclick="mockPayment('wechat')" class="btn bg-[#07C160] hover:bg-green-600 flex items-center justify-center gap-2 py-3">
+                <span>微信支付</span> <span class="bg-white/20 px-2 rounded text-xs">¥5.00/月</span>
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- 修改密码 Modal -->
+<div id="pwd-modal" class="ui-overlay hidden">
+    <div class="ui-panel" style="max-width: 360px;">
+        <h2 class="text-xl font-bold mb-4">修改密码</h2>
+        <input type="password" id="current-pwd" placeholder="当前密码 (用于解密数据)" class="input-field">
+        <input type="password" id="new-pwd" placeholder="新密码" class="input-field">
+        <button onclick="changePassword()" class="btn">确认修改</button>
+        <button onclick="document.getElementById('pwd-modal').classList.add('hidden')" class="btn btn-secondary mt-2">取消</button>
+    </div>
+</div>
+
+<!-- Admin Panel Modal -->
+<div id="admin-panel-modal" class="ui-overlay hidden">
+    <div class="ui-panel" style="max-width: 800px; width: 95%;">
+        <div class="flex justify-between items-center mb-4">
+            <h2 class="text-xl font-bold">用户管理</h2>
+            <button onclick="document.getElementById('admin-panel-modal').classList.add('hidden')" class="text-gray-400 hover:text-white">✕</button>
+        </div>
+        <div class="overflow-y-auto max-h-[60vh] text-left">
+            <table class="w-full text-sm">
+                <thead class="text-gray-400 border-b border-gray-700">
+                    <tr>
+                        <th class="p-2">邮箱</th>
+                        <th class="p-2">状态</th>
+                        <th class="p-2">注册时间</th>
+                        <th class="p-2 text-right">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="user-list-body">
+                    <tr><td colspan="4" class="p-4 text-center">加载中...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Admin Upgrade Modal -->
+<div id="admin-upgrade-modal" class="ui-overlay hidden">
+    <div class="ui-panel" style="max-width: 320px;">
+        <h2 class="text-xl font-bold mb-4">手动升级用户</h2>
+        <div id="upgrade-target-email" class="text-sm text-gray-400 mb-4 text-center"></div>
+        <div class="grid grid-cols-2 gap-3 mb-4">
+            <button onclick="confirmUpgrade(1)" class="btn bg-gray-700 hover:bg-yellow-600">1 个月</button>
+            <button onclick="confirmUpgrade(3)" class="btn bg-gray-700 hover:bg-yellow-600">3 个月</button>
+            <button onclick="confirmUpgrade(6)" class="btn bg-gray-700 hover:bg-yellow-600">6 个月</button>
+            <button onclick="confirmUpgrade(12)" class="btn bg-gray-700 hover:bg-yellow-600">12 个月</button>
+        </div>
+        <button onclick="document.getElementById('admin-upgrade-modal').classList.add('hidden')" class="btn btn-secondary">取消</button>
+    </div>
+</div>
+
+<script>
+    // --- Supabase 配置 ---
+    const SUPABASE_URL = 'https://zhspqrdhlgsbkefjecyt.supabase.co';
+    const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpoc3BxcmRobGdzYmtlZmplY3l0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc2ODg5MjQsImV4cCI6MjA4MzI2NDkyNH0.2vH_stDcB7C9LQ_BL2IfMS2x9olDD99-KYu5flcfylA';
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const EMAIL_SUFFIX = "@memo.com";
+
+    // --- Crypto Service (E2EE) ---
+    const CryptoService = {
+        key: null,
+
+        // Derive key from password using PBKDF2
+        async deriveKey(password, salt = 'salt_memo_app_v1') {
+            const enc = new TextEncoder();
+            const keyMaterial = await window.crypto.subtle.importKey(
+                "raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]
+            );
+            return window.crypto.subtle.deriveKey(
+                { name: "PBKDF2", salt: enc.encode(salt), iterations: 100000, hash: "SHA-256" },
+                keyMaterial,
+                { name: "AES-GCM", length: 256 },
+                true,
+                ["encrypt", "decrypt"]
+            );
+        },
+
+        async encrypt(data) {
+            if (!this.key) throw new Error("缺少加密密钥");
+            const enc = new TextEncoder();
+            const iv = window.crypto.getRandomValues(new Uint8Array(12));
+            const encrypted = await window.crypto.subtle.encrypt(
+                { name: "AES-GCM", iv: iv },
+                this.key,
+                enc.encode(JSON.stringify(data))
+            );
+            
+            // Combine IV + Encrypted Data
+            const buffer = new Uint8Array(iv.byteLength + encrypted.byteLength);
+            buffer.set(iv);
+            buffer.set(new Uint8Array(encrypted), iv.byteLength);
+            
+            // Convert to Base64
+            return btoa(String.fromCharCode.apply(null, buffer));
+        },
+
+        async decrypt(base64Data) {
+            if (!this.key) throw new Error("缺少加密密钥");
+            try {
+                const binaryString = atob(base64Data);
+                const bytes = new Uint8Array(binaryString.length);
+                for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+                
+                const iv = bytes.slice(0, 12);
+                const data = bytes.slice(12);
+                
+                const decrypted = await window.crypto.subtle.decrypt(
+                    { name: "AES-GCM", iv: iv },
+                    this.key,
+                    data
+                );
+                
+                const dec = new TextDecoder();
+                return JSON.parse(dec.decode(decrypted));
+            } catch (e) {
+                console.error("解密失败：", e);
+                return null; // Likely wrong password or unencrypted data
+            }
+        }
+    };
+
+    // --- 全局状态 ---
+    let currentUser = null;
+    let userPassword = null; // Store temporarily in memory for encryption
+    const COLORS = ['color-blue', 'color-yellow', 'color-red'];
+    const nodeClickTimers = new Map();
+    const INACTIVITY_MS = 10 * 60 * 1000;
+    let inactivityTimer = null;
+    const state = {
+        nodes: [],
+        links: [],
+        hiddenNodeIds: new Set(),
+        isDraggingNode: false,
+        draggedNodeId: null,
+        isLinking: false,
+        linkingSourceId: null,
+        linkingMousePos: { x: 0, y: 0 }, 
+        dragOffset: { x: 0, y: 0 },
+        activeHighlightId: null,
+        selectedLinkId: null,
+        view: { x: 0, y: 0, zoom: 1 },
+        isPanning: false,
+        panStart: { x: 0, y: 0 },
+        initialPinchDistance: null,
+        initialPinchZoom: null,
+        history: { undo: [], redo: [] },
+        lastRightClickTime: 0,
+        lastRightClickId: null
+    };
+
+    // --- Auth Logic ---
+
+    function formatErrorMessage(error, fallback) {
+        if (!error) return fallback || '操作失败';
+        const raw = (typeof error === 'string' ? error : (error.message || '')).trim();
+        if (!raw) return fallback || '操作失败';
+        if (/[\u4e00-\u9fff]/.test(raw)) return raw;
+
+        const msg = raw.toLowerCase();
+        if (msg.includes('invalid login credentials')) return '账号或密码错误';
+        if (msg.includes('email not confirmed')) return '邮箱未验证，请先完成邮箱验证';
+        if (msg.includes('user already registered')) return '该邮箱已注册，请直接登录';
+        if (msg.includes('password should be at least') || msg.includes('at least 6')) return '密码至少 6 位';
+        if (msg.includes('signup is disabled')) return '当前已关闭注册';
+        if (msg.includes('too many requests')) return '操作过于频繁，请稍后再试';
+        if (msg.includes('user not found')) return '账号不存在';
+        if (msg.includes('fetch')) return '网络异常，请稍后再试';
+        return fallback || '操作失败';
+    }
+
+    function clearInactivityTimer() {
+        if (inactivityTimer) clearTimeout(inactivityTimer);
+        inactivityTimer = null;
+    }
+
+    function resetInactivityTimer() {
+        clearInactivityTimer();
+        inactivityTimer = setTimeout(async () => {
+            try { await sb.auth.signOut(); } catch (_) {}
+            try { sessionStorage.removeItem('memo_pwd'); } catch (_) {}
+            location.reload();
+        }, INACTIVITY_MS);
+    }
+
+    function bindInactivityEvents() {
+        const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel', 'click'];
+        events.forEach(evt => document.addEventListener(evt, resetInactivityTimer, { passive: true }));
+    }
+
+    function bindAuthEnterKeys() {
+        const loginEmail = document.getElementById('login-email');
+        const loginPwd = document.getElementById('login-password');
+        const regEmail = document.getElementById('reg-email');
+        const regPwd = document.getElementById('reg-password');
+        const regConfirm = document.getElementById('reg-confirm-password');
+
+        const onEnter = (fn) => (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                fn();
+            }
+        };
+
+        if (loginEmail) loginEmail.addEventListener('keydown', onEnter(handleLogin));
+        if (loginPwd) loginPwd.addEventListener('keydown', onEnter(handleLogin));
+        if (regEmail) regEmail.addEventListener('keydown', onEnter(handleRegister));
+        if (regPwd) regPwd.addEventListener('keydown', onEnter(handleRegister));
+        if (regConfirm) regConfirm.addEventListener('keydown', onEnter(handleRegister));
+    }
+
+    function switchAuthView(view) {
+        document.getElementById('login-msg').textContent = '';
+        document.getElementById('reg-msg').textContent = '';
+        if (view === 'login') {
+            document.getElementById('login-view').classList.remove('hidden');
+            document.getElementById('register-view').classList.add('hidden');
+        } else {
+            document.getElementById('login-view').classList.add('hidden');
+            document.getElementById('register-view').classList.remove('hidden');
+        }
+    }
+
+    async function checkSession() {
+        const overlay = document.getElementById('auth-overlay');
+        const loginEmail = document.getElementById('login-email');
+        const loginMsg = document.getElementById('login-msg');
+
+        try {
+            const { data, error } = await sb.auth.getSession();
+            if (error) throw error;
+
+            const session = data?.session;
+            if (session) {
+                const cachedPwd = sessionStorage.getItem('memo_pwd');
+                if (cachedPwd) {
+                    userPassword = cachedPwd;
+                    CryptoService.key = await CryptoService.deriveKey(cachedPwd);
+                    await handleSession(session, session.user.email);
+                    overlay.classList.add('hidden');
+                } else {
+                    overlay.classList.remove('hidden');
+                    switchAuthView('login');
+                    if (loginEmail) loginEmail.value = session.user.email || '';
+                    if (loginMsg) loginMsg.textContent = '已保持登录状态，请输入密码解锁数据';
+                }
+            } else {
+                overlay.classList.remove('hidden');
+                switchAuthView('login');
+            }
+        } catch (e) {
+            overlay.classList.remove('hidden');
+            switchAuthView('login');
+        }
+
+        bindInactivityEvents();
+        resetInactivityTimer();
+    }
+
+    async function handleLogin() {
+        const email = document.getElementById('login-email').value.trim();
+        const password = document.getElementById('login-password').value;
+        const msg = document.getElementById('login-msg');
+        
+        if(!email || !password) { msg.textContent="请输入邮箱和密码"; return; }
+
+        msg.textContent = '正在登录...';
+
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) {
+            msg.textContent = formatErrorMessage(error, '登录失败');
+        } else {
+            userPassword = password;
+            CryptoService.key = await CryptoService.deriveKey(password);
+            try { sessionStorage.setItem('memo_pwd', password); } catch (_) {}
+            msg.textContent = '';
+            handleSession(data.session, email);
+        }
+    }
+
+    async function handleRegister() {
+        const email = document.getElementById('reg-email').value.trim();
+        const password = document.getElementById('reg-password').value;
+        const confirmPwd = document.getElementById('reg-confirm-password').value;
+        const msg = document.getElementById('reg-msg');
+
+        // Validation
+        if(!email || !password || !confirmPwd) { msg.textContent="请填写完整信息"; return; }
+        if(password !== confirmPwd) { msg.textContent="两次输入密码不一致"; return; }
+        if(password.length < 6) { msg.textContent="密码至少6位"; return; }
+
+        msg.textContent = '正在注册...';
+
+        const { data, error } = await sb.auth.signUp({ email, password });
+        if (error) {
+            msg.textContent = formatErrorMessage(error, '注册失败');
+        } else {
+            msg.textContent = '注册成功！请前往邮箱验证后登录。';
+            // Wait for user to verify, then they must login manually.
+        }
+    }
+
+    async function handleSession(session, email) {
+        currentUser = session.user;
+        resetInactivityTimer();
+        document.getElementById('auth-overlay').classList.add('hidden');
+        document.getElementById('user-badge').classList.remove('hidden');
+        document.getElementById('user-username').textContent = email || currentUser.email;
+
+        // Load profile
+        const { data: profile } = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
+        
+        // 7-Day Trial Logic (If new user)
+        let isTrial = false;
+        if (profile) {
+             const now = new Date();
+             const created = new Date(profile.created_at);
+             const diffDays = (now - created) / (1000 * 60 * 60 * 24);
+             if (diffDays < 7 && profile.subscription_status !== 'premium') {
+                 isTrial = true;
+             }
+        }
+        
+        currentUser.isTrial = isTrial;
+        currentUser.role = profile?.role || 'user';
+        currentUser.subStatus = profile?.subscription_status || 'free';
+
+        // Update UI Text in Profile Modal
+        document.getElementById('modal-email').textContent = currentUser.email;
+        if (currentUser.role === 'admin') {
+             document.getElementById('modal-status').textContent = '🛡️ 超级管理员';
+             document.getElementById('admin-btn').classList.remove('hidden');
+             document.getElementById('upgrade-btn').classList.add('hidden'); // Admin doesn't need upgrade
+        } else if (currentUser.subStatus === 'premium') {
+             const endDate = profile.subscription_end_date ? new Date(profile.subscription_end_date).toLocaleDateString() : '永久';
+             document.getElementById('modal-status').innerHTML = `👑 PRO 会员 <span class="text-gray-500 ml-1 text-[10px]">(到期: ${endDate})</span>`;
+        } else if (isTrial) {
+             const created = new Date(profile.created_at);
+             const endTrial = new Date(created.getTime() + 7 * 24 * 60 * 60 * 1000);
+             document.getElementById('modal-status').textContent = `⏳ 试用中 (截止: ${endTrial.toLocaleDateString()})`;
+        } else {
+             document.getElementById('modal-status').textContent = '🌑 免费版 (已过期)';
+        }
+
+        // Initialize App
+        init();
+    }
+
+    // --- Modal Controllers ---
+    function showPaymentModal() {
+        document.getElementById('profile-modal').classList.add('hidden');
+        document.getElementById('payment-modal').classList.remove('hidden');
+    }
+    
+    function showChangePwd() {
+        document.getElementById('profile-modal').classList.add('hidden');
+        document.getElementById('pwd-modal').classList.remove('hidden');
+    }
+
+    let targetUpgradeUserId = null;
+
+    async function showAdminPanel() {
+        if (currentUser.role !== 'admin') return;
+        document.getElementById('profile-modal').classList.add('hidden');
+        document.getElementById('admin-panel-modal').classList.remove('hidden');
+        
+        const { data: users } = await sb.from('profiles').select('*').order('created_at', { ascending: false });
+        const tbody = document.getElementById('user-list-body');
+        tbody.innerHTML = '';
+        
+        if (users) {
+            users.forEach(u => {
+                const isPremium = u.subscription_status === 'premium';
+                const created = new Date(u.created_at);
+                const isTrial = ((new Date() - created) / (86400000) < 7) && !isPremium;
+                
+                let statusText = '';
+                if (isPremium) {
+                    const endDate = u.subscription_end_date ? new Date(u.subscription_end_date).toLocaleDateString() : '永久';
+                    statusText = `<span class="text-yellow-500">PRO</span><span class="block text-[10px] text-gray-500">${endDate}</span>`;
+                } else if (isTrial) {
+                    const endTrial = new Date(created.getTime() + 7 * 86400000).toLocaleDateString();
+                    statusText = `<span class="text-green-400">试用中</span><span class="block text-[10px] text-gray-500">至 ${endTrial}</span>`;
+                } else {
+                    statusText = '<span class="text-gray-500">免费</span>';
+                }
+
+                // Don't allow deleting self or other admins easily in UI to prevent accidents
+                const isSelf = u.id === currentUser.id;
+                const isAdmin = u.role === 'admin';
+                
+                let actions = '';
+                if (!isSelf) {
+                    actions = `
+                        <div class="flex justify-end gap-2">
+                            <button onclick="openUpgradeModal('${u.id}', '${u.email}')" class="px-2 py-1 bg-blue-600/50 hover:bg-blue-600 rounded text-xs">升级</button>
+                            ${!isAdmin ? `<button onclick="deleteUser('${u.id}', '${u.email}')" class="px-2 py-1 bg-red-600/50 hover:bg-red-600 rounded text-xs">删除</button>` : ''}
+                        </div>
+                    `;
+                } else {
+                    actions = `<span class="text-xs text-gray-600 italic">当前用户</span>`;
+                }
+
+                const row = `
+                    <tr class="border-b border-gray-700/50 hover:bg-white/5">
+                        <td class="p-2 font-mono text-xs">${u.email}</td>
+                        <td class="p-2 text-xs">${statusText}</td>
+                        <td class="p-2 text-xs text-gray-400">${created.toLocaleDateString()}</td>
+                        <td class="p-2 text-right">${actions}</td>
+                    </tr>
+                `;
+                tbody.innerHTML += row;
+            });
+        }
+    }
+
+    // --- Admin Actions ---
+
+    function openUpgradeModal(uid, email) {
+        targetUpgradeUserId = uid;
+        document.getElementById('upgrade-target-email').textContent = `目标账号：${email}`;
+        document.getElementById('admin-upgrade-modal').classList.remove('hidden');
+    }
+
+    async function confirmUpgrade(months) {
+        if (!targetUpgradeUserId) return;
+        
+        // Calculate new end date
+        const now = new Date();
+        const future = new Date(now.setMonth(now.getMonth() + months));
+        
+        const { error } = await sb.from('profiles').update({
+            subscription_status: 'premium',
+            subscription_end_date: future.toISOString()
+        }).eq('id', targetUpgradeUserId);
+
+        if (error) {
+            alert('升级失败：' + formatErrorMessage(error, '请稍后重试'));
+        } else {
+            alert(`成功升级！有效期至 ${future.toLocaleDateString()}`);
+            document.getElementById('admin-upgrade-modal').classList.add('hidden');
+            showAdminPanel(); // Refresh list
+        }
+    }
+
+    async function deleteUser(uid, email) {
+        if (!confirm(`⚠️ 危险操作\n确定要永久删除用户 ${email} 吗？\n该操作无法撤销，其所有数据将被清空。`)) return;
+
+        try {
+            // Call the RPC function we created
+            const { error } = await sb.rpc('delete_user_by_admin', { target_user_id: uid });
+            
+            if (error) throw error;
+            
+            alert('用户已删除');
+            showAdminPanel(); // Refresh list
+        } catch (err) {
+            console.error(err);
+            // Fallback: try direct delete if RPC fails (though RPC is preferred)
+            alert('删除失败：' + formatErrorMessage(err, '请稍后重试'));
+        }
+    }
+
+    async function handleLogout() {
+        await sb.auth.signOut();
+        try { sessionStorage.removeItem('memo_pwd'); } catch (_) {}
+        location.reload();
+    }
+
+    // --- Admin & Migration ---
+
+    async function checkAndMigrateOrphans() {
+        // If admin, check for null user_id rows and claim them
+        const { data: orphans } = await sb.from('memos').select('id').is('user_id', null);
+        
+        if (orphans && orphans.length > 0) {
+            console.log(`正在归档 ${orphans.length} 条历史数据到管理员账号...`);
+            const updates = orphans.map(o => ({ ...o, user_id: currentUser.id }));
+            await sb.from('memos').upsert(updates);
+            alert(`已自动归档 ${orphans.length} 条历史数据到管理员账号。`);
+        }
+    }
+
+    // --- Password Change & Re-encryption ---
+
+    async function changePassword() {
+        const currentPwd = document.getElementById('current-pwd').value;
+        const newPwd = document.getElementById('new-pwd').value;
+        
+        if (!currentPwd || !newPwd) return alert('请填写完整');
+        if (newPwd.length < 6) return alert('新密码至少6位');
+        if (currentPwd !== userPassword) return alert('当前密码错误 (无法解密数据)');
+
+        try {
+            // 1. Derive new key
+            const newKey = await CryptoService.deriveKey(newPwd);
+
+            // 2. Encrypt current state with new key
+            const encryptedData = await CryptoService.encrypt({ nodes: state.nodes, links: state.links }, newKey);
+            // Hack: override the instance key temporarily to use new key for encryption? 
+            // Actually, we need to pass key explicitly to encrypt, but our helper uses `this.key`.
+            // Let's modify helper or just swap key.
+            
+            // Re-implement explicit encrypt for clarity here
+            const enc = new TextEncoder();
+            const iv = window.crypto.getRandomValues(new Uint8Array(12));
+            const encryptedBuf = await window.crypto.subtle.encrypt(
+                { name: "AES-GCM", iv: iv },
+                newKey,
+                enc.encode(JSON.stringify({ nodes: state.nodes, links: state.links }))
+            );
+            const buffer = new Uint8Array(iv.byteLength + encryptedBuf.byteLength);
+            buffer.set(iv);
+            buffer.set(new Uint8Array(encryptedBuf), iv.byteLength);
+            const base64Encrypted = btoa(String.fromCharCode.apply(null, buffer));
+
+            // 3. Update Supabase Password
+            const { error } = await sb.auth.updateUser({ password: newPwd });
+            if (error) throw error;
+
+            // 4. Save Re-encrypted Data
+            const { data: rows } = await sb.from('memos').select('id').eq('user_id', currentUser.id).limit(1);
+            if (rows && rows.length > 0) {
+                await sb.from('memos').update({ content: base64Encrypted }).eq('id', rows[0].id); // Save raw string, handled by updated logic?
+                // Wait, our DB expects JSONB. We should store { encrypted: "..." } to be safe and detectable.
+                 await sb.from('memos').update({ content: { encrypted: base64Encrypted } }).eq('id', rows[0].id);
+            }
+
+            // 5. Update Local State
+            userPassword = newPwd;
+            CryptoService.key = newKey;
+            
+            alert('密码修改成功！数据已使用新密码重新加密。');
+            document.getElementById('current-pwd').value = '';
+            document.getElementById('new-pwd').value = '';
+
+        } catch (e) {
+            alert('操作失败：' + formatErrorMessage(e, '请稍后重试'));
+            console.error(e);
+        }
+    }
+
+    // --- Persistence (Modified for Encryption) ---
+
+    async function saveData() {
+        if (!currentUser || !CryptoService.key) return;
+        
+        try {
+            // 1. Encrypt Data
+            const rawData = { nodes: state.nodes, links: state.links };
+            const encryptedString = await CryptoService.encrypt(rawData);
+            const payload = { encrypted: encryptedString, v: 1 }; // Wrap in JSON object
+
+            // 2. Save to DB
+            const { data: rows } = await sb.from('memos').select('id').eq('user_id', currentUser.id).limit(1);
+            
+            if (rows && rows.length > 0) {
+                await sb.from('memos').update({ content: payload }).eq('id', rows[0].id);
+            } else {
+                await sb.from('memos').insert({ content: payload, user_id: currentUser.id });
+            }
+        } catch (err) {
+            console.error('保存失败：', err);
+        }
+    }
+
+    async function loadData() {
+        if (!currentUser) return null;
+        try {
+            const { data: rows, error } = await sb.from('memos').select('content').eq('user_id', currentUser.id).limit(1);
+            
+            if (rows && rows.length > 0) {
+                const content = rows[0].content;
+                
+                // Check if encrypted
+                if (content && content.encrypted) {
+                    const decrypted = await CryptoService.decrypt(content.encrypted);
+                    if (decrypted) return decrypted;
+                    else {
+                        console.error("解密失败（可能密码不正确）");
+                        return null; 
+                    }
+                } 
+                // Legacy / Plain Text (Admin migration case)
+                else if (content && content.nodes) {
+                    // It's plain text. Return it, but trigger a save immediately to encrypt it!
+                    setTimeout(saveData, 2000); 
+                    return content;
+                }
+            }
+        } catch (e) { console.error('加载失败：', e); }
+        return null;
+    }
+
+    // --- Core App Logic (Kept mostly same) ---
+
+    function recordState() {
+        if (state.history.undo.length > 50) state.history.undo.shift();
+        const snapshot = JSON.stringify({ nodes: state.nodes, links: state.links });
+        state.history.undo.push(snapshot);
+        state.history.redo = [];
+    }
+    function undo() {
+        if (state.history.undo.length === 0) return;
+        state.history.redo.push(JSON.stringify({ nodes: state.nodes, links: state.links }));
+        restoreState(state.history.undo.pop());
+    }
+    function redo() {
+        if (state.history.redo.length === 0) return;
+        state.history.undo.push(JSON.stringify({ nodes: state.nodes, links: state.links }));
+        restoreState(state.history.redo.pop());
+    }
+    function restoreState(snapshotJSON) {
+        const data = JSON.parse(snapshotJSON);
+        document.getElementById('nodes-layer').innerHTML = '';
+        state.nodes = [];
+        state.links = data.links || [];
+        data.nodes.forEach(node => createNode(node.x, node.y, node.text, node));
+        saveData();
+    }
+
+    const app = document.getElementById('app');
+    const nodesLayer = document.getElementById('nodes-layer');
+    const canvas = document.getElementById('connections');
+    const ctx = canvas.getContext('2d');
+
+    function getEventClientXY(e) {
+        if (e.touches && e.touches.length) return { clientX: e.touches[0].clientX, clientY: e.touches[0].clientY };
+        if (e.changedTouches && e.changedTouches.length) return { clientX: e.changedTouches[0].clientX, clientY: e.changedTouches[0].clientY };
+        return { clientX: e.clientX, clientY: e.clientY };
+    }
+
+    function toAppXY(clientX, clientY) {
+        const rect = app.getBoundingClientRect();
+        return { x: clientX - rect.left, y: clientY - rect.top };
+    }
+
+    function resizeCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(window.innerWidth * dpr);
+        canvas.height = Math.floor(window.innerHeight * dpr);
+        canvas.style.width = window.innerWidth + 'px';
+        canvas.style.height = window.innerHeight + 'px';
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function drawConnections() {
+        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+        const selected = state.selectedLinkId;
+        const baseWidth = Math.max(1.5, 2 * state.view.zoom);
+        const selectedWidth = Math.max(2.5, 4 * state.view.zoom);
+
+        for (const l of state.links) {
+            if (state.hiddenNodeIds?.has(l.from) || state.hiddenNodeIds?.has(l.to)) continue;
+            const n1 = state.nodes.find(n => n.id === l.from);
+            const n2 = state.nodes.find(n => n.id === l.to);
+            if (!n1 || !n2) continue;
+
+            const cp = Math.max(Math.abs(n2.x - n1.x) * 0.5, 50);
+            const p1 = worldToScreen(n1.x, n1.y);
+            const p2 = worldToScreen(n2.x, n2.y);
+            const c1 = worldToScreen(n1.x + cp, n1.y);
+            const c2 = worldToScreen(n2.x - cp, n2.y);
+
+            const id = `${l.from}@@${l.to}`;
+            const isSelected = selected === id;
+
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p2.x, p2.y);
+            ctx.strokeStyle = isSelected ? 'rgba(234, 179, 8, 0.85)' : 'rgba(59, 130, 246, 0.65)';
+            ctx.lineWidth = isSelected ? selectedWidth : baseWidth;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+        }
+
+        if (state.isLinking && state.linkingSourceId) {
+            const src = state.nodes.find(n => n.id === state.linkingSourceId);
+            if (src) {
+                const cp = 80;
+                const p1 = worldToScreen(src.x, src.y);
+                const p2 = worldToScreen(state.linkingMousePos.x, state.linkingMousePos.y);
+                const c1 = worldToScreen(src.x + cp, src.y);
+                const c2 = worldToScreen(state.linkingMousePos.x - cp, state.linkingMousePos.y);
+
+                ctx.save();
+                ctx.setLineDash([8, 8]);
+                ctx.beginPath();
+                ctx.moveTo(p1.x, p1.y);
+                ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p2.x, p2.y);
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+                ctx.lineWidth = baseWidth;
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+    }
+
+    function animateLoop() {
+        drawConnections();
+        requestAnimationFrame(animateLoop);
+    }
+
+    function buildOutgoingMap() {
+        const out = new Map();
+        for (const l of state.links) {
+            if (!out.has(l.from)) out.set(l.from, []);
+            out.get(l.from).push(l.to);
+        }
+        return out;
+    }
+
+    function buildNeighborMap() {
+        const n = new Map();
+        for (const l of state.links) {
+            if (!n.has(l.from)) n.set(l.from, []);
+            if (!n.has(l.to)) n.set(l.to, []);
+            n.get(l.from).push(l.to);
+            n.get(l.to).push(l.from);
+        }
+        return n;
+    }
+
+    function getDescendants(startId, outgoing) {
+        const visited = new Set();
+        const stack = [startId];
+        while (stack.length) {
+            const cur = stack.pop();
+            const nexts = outgoing.get(cur) || [];
+            for (const nx of nexts) {
+                if (visited.has(nx)) continue;
+                visited.add(nx);
+                stack.push(nx);
+            }
+        }
+        return visited;
+    }
+
+    function updateCollapseToggleVisibility() {
+        const outgoing = buildOutgoingMap();
+        for (const node of state.nodes) {
+            const el = document.getElementById(node.id);
+            if (!el) continue;
+            const toggle = el.querySelector('.collapse-toggle');
+            if (!toggle) continue;
+            const hasChildren = (outgoing.get(node.id) || []).length > 0;
+            if (!hasChildren) toggle.style.display = 'none';
+            else toggle.style.display = '';
+        }
+    }
+
+    function recomputeHiddenNodes() {
+        const outgoing = buildOutgoingMap();
+        const hidden = new Set();
+        for (const node of state.nodes) {
+            if (!node.collapsed) continue;
+            const descendants = getDescendants(node.id, outgoing);
+            for (const d of descendants) hidden.add(d);
+        }
+        state.hiddenNodeIds = hidden;
+
+        for (const node of state.nodes) {
+            const el = document.getElementById(node.id);
+            if (!el) continue;
+            if (hidden.has(node.id)) el.classList.add('is-hidden');
+            else el.classList.remove('is-hidden');
+        }
+    }
+
+    function toggleCollapse(nodeId) {
+        const outgoing = buildOutgoingMap();
+        const children = outgoing.get(nodeId) || [];
+        if (children.length === 0) return;
+
+        const node = state.nodes.find(n => n.id === nodeId);
+        if (!node) return;
+
+        recordState();
+        node.collapsed = !node.collapsed;
+        updateNodeVisuals(node);
+        recomputeHiddenNodes();
+        updateCollapseToggleVisibility();
+        saveData();
+
+        if (state.activeHighlightId) highlightNetwork(state.activeHighlightId);
+    }
+
+    function sanitizeLoadedData(data) {
+        if (!data || !Array.isArray(data.nodes)) return null;
+
+        const cx = window.innerWidth / 2;
+        const cy = window.innerHeight / 2;
+        const maxAbs = 100000;
+
+        const nodes = [];
+        const ids = new Set();
+
+        for (const raw of data.nodes) {
+            if (!raw || typeof raw !== 'object') continue;
+            const id = typeof raw.id === 'string' && raw.id ? raw.id : ('n-' + Math.random().toString(36).slice(2, 11));
+            if (ids.has(id)) continue;
+
+            let x = Number(raw.x);
+            let y = Number(raw.y);
+            if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > maxAbs || Math.abs(y) > maxAbs) {
+                x = cx;
+                y = cy;
+            }
+
+            const text = typeof raw.text === 'string' ? raw.text : '';
+            const colorIndex = Number.isInteger(raw.colorIndex) ? raw.colorIndex : 0;
+            const completed = !!raw.completed;
+            const collapsed = !!raw.collapsed;
+
+            ids.add(id);
+            nodes.push({ id, x, y, text, colorIndex, completed, collapsed, width: 0, height: 0 });
+        }
+
+        if (nodes.length === 0) return null;
+
+        const links = Array.isArray(data.links)
+            ? data.links
+                .filter(l => l && typeof l === 'object')
+                .map(l => ({ from: l.from, to: l.to }))
+                .filter(l => typeof l.from === 'string' && typeof l.to === 'string' && l.from !== l.to && ids.has(l.from) && ids.has(l.to))
+            : [];
+
+        return { nodes, links };
+    }
+
+    async function init() {
+        if (!currentUser) return;
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+        
+        app.addEventListener('dblclick', (e) => {
+            if (!e.target.closest('.node') && !e.target.closest('.ui-panel') && !e.target.closest('.btn') && !e.target.closest('input')) {
+                e.preventDefault();
+                const { clientX, clientY } = getEventClientXY(e);
+                const { x: sx, y: sy } = toAppXY(clientX, clientY);
+                const pos = screenToWorld(sx, sy);
+                recordState();
+                createNode(pos.x, pos.y);
+            }
+        });
+        
+        app.addEventListener('click', (e) => {
+            if (['app', 'nodes-layer', 'connections'].includes(e.target.id)) {
+                const { clientX, clientY } = getEventClientXY(e);
+                const { x: sx, y: sy } = toAppXY(clientX, clientY);
+                const clickPos = screenToWorld(sx, sy);
+                const clickedLink = checkLinkClick(clickPos.x, clickPos.y);
+                if (clickedLink) {
+                    state.selectedLinkId = getLinkId(clickedLink);
+                    state.activeHighlightId = null;
+                    clearHighlight();
+                } else {
+                    state.selectedLinkId = null;
+                    clearHighlight();
+                }
+            }
+        });
+        
+        document.addEventListener('mousemove', handleGlobalMouseMove);
+        document.addEventListener('mouseup', handleGlobalMouseUp);
+        document.addEventListener('touchmove', handleGlobalTouchMove, { passive: false });
+        document.addEventListener('touchend', handleGlobalTouchEnd);
+        requestAnimationFrame(animateLoop);
+        bindViewportEvents();
+        bindKeyEvents();
+
+        try {
+            const data = await loadData();
+
+            const sanitized = sanitizeLoadedData(data);
+            if (sanitized) {
+                state.links = sanitized.links;
+                sanitized.nodes.forEach(node => createNode(node.x, node.y, node.text, node));
+                centerContent();
+                return;
+            }
+        } catch (err) {
+            console.error("初始化失败：", err);
+        }
+
+        if (state.nodes.length === 0) {
+            const cx = window.innerWidth / 2;
+            const cy = window.innerHeight / 2;
+            const id1 = createNode(cx, cy, "一念起");
+            highlightNetwork(id1);
+            saveData();
+            centerContent();
+        }
+    }
+
+    function bindKeyEvents() {
+        document.addEventListener('keydown', (e) => {
+            if (['INPUT','TEXTAREA'].includes(e.target.tagName) || e.target.isContentEditable) return;
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                if (state.activeHighlightId) { recordState(); deleteNode(state.activeHighlightId); state.activeHighlightId = null; } 
+                else if (state.selectedLinkId) { recordState(); deleteLink(state.selectedLinkId); state.selectedLinkId = null; }
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+            if (((e.ctrlKey || e.metaKey) && e.key === 'y') || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'z')) { e.preventDefault(); redo(); }
+        });
+    }
+
+    // --- Helper Functions ---
+    function screenToWorld(sx, sy) { return { x: (sx - state.view.x)/state.view.zoom, y: (sy - state.view.y)/state.view.zoom }; }
+    function worldToScreen(wx, wy) { return { x: wx*state.view.zoom + state.view.x, y: wy*state.view.zoom + state.view.y }; }
+    function centerContent() {
+        if (state.nodes.length === 0) return;
+        let minX=Infinity, maxX=-Infinity, minY=Infinity, maxY=-Infinity;
+        state.nodes.forEach(n => { minX=Math.min(minX, n.x); maxX=Math.max(maxX, n.x); minY=Math.min(minY, n.y); maxY=Math.max(maxY, n.y); });
+        const cw = maxX - minX + 400; const ch = maxY - minY + 400;
+        const sw = window.innerWidth; const sh = window.innerHeight;
+        let zoom = Math.min(sw/cw, sh/ch, 1); zoom = Math.max(zoom, 0.2);
+        state.view.zoom = zoom; state.view.x = (sw/2) - ((minX+maxX)/2 * zoom); state.view.y = (sh/2) - ((minY+maxY)/2 * zoom);
+        updateViewTransform();
+    }
+    function updateViewTransform() {
+        nodesLayer.style.transformOrigin = '0 0';
+        nodesLayer.style.transform = `translate(${state.view.x}px, ${state.view.y}px) scale(${state.view.zoom})`;
+        const gridSize = 40 * state.view.zoom;
+        document.body.style.backgroundSize = `${gridSize}px ${gridSize}px`;
+        document.body.style.backgroundPosition = `${state.view.x}px ${state.view.y}px`;
+    }
+    function bindViewportEvents() {
+        app.addEventListener('wheel', (e) => {
+            e.preventDefault(); const delta = -e.deltaY * 0.001; let newZoom = Math.max(0.1, Math.min(state.view.zoom * (1 + delta), 5));
+            const rect = app.getBoundingClientRect(); const mx = e.clientX - rect.left; const my = e.clientY - rect.top; const world = screenToWorld(mx, my);
+            state.view.zoom = newZoom; state.view.x = mx - world.x * newZoom; state.view.y = my - world.y * newZoom; updateViewTransform();
+        }, { passive: false });
+        app.addEventListener('mousedown', (e) => {
+            if (['app','nodes-layer','connections'].includes(e.target.id) || e.target.tagName === 'CANVAS') {
+                const { x, y } = toAppXY(e.clientX, e.clientY);
+                state.isPanning = true; state.panStart = { x, y }; state.panStartView = { ...state.view };
+            }
+        });
+        app.addEventListener('touchstart', (e) => {
+            if (['app','nodes-layer','connections'].includes(e.target.id) || e.target.tagName === 'CANVAS') {
+                if (e.touches.length === 1) {
+                    const { x, y } = toAppXY(e.touches[0].clientX, e.touches[0].clientY);
+                    state.isPanning = true; state.panStart = { x, y }; state.panStartView = { ...state.view };
+                }
+                else if (e.touches.length === 2) {
+                    state.isPanning = false; const t1 = e.touches[0], t2 = e.touches[1];
+                    state.initialPinchDistance = Math.hypot(t1.clientX-t2.clientX, t1.clientY-t2.clientY); state.initialPinchZoom = state.view.zoom;
+                    const cClientX = (t1.clientX+t2.clientX)/2; const cClientY = (t1.clientY+t2.clientY)/2;
+                    const { x: cx, y: cy } = toAppXY(cClientX, cClientY);
+                    state.pinchCenterWorld = screenToWorld(cx, cy); state.pinchCenterScreen = { x: cx, y: cy };
+                }
+            }
+        }, { passive: false });
+        app.addEventListener('touchmove', (e) => {
+            if (e.touches.length === 2 && state.initialPinchDistance) {
+                e.preventDefault(); const t1 = e.touches[0], t2 = e.touches[1]; const dist = Math.hypot(t1.clientX-t2.clientX, t1.clientY-t2.clientY);
+                let newZoom = Math.max(0.1, Math.min(state.initialPinchZoom * (dist/state.initialPinchDistance), 5));
+                state.view.zoom = newZoom; state.view.x = state.pinchCenterScreen.x - state.pinchCenterWorld.x * newZoom; state.view.y = state.pinchCenterScreen.y - state.pinchCenterWorld.y * newZoom;
+                updateViewTransform();
+            }
+        }, { passive: false });
+        app.addEventListener('touchend', (e) => { if (e.touches.length < 2) state.initialPinchDistance = null; });
+    }
+    function createNode(x, y, text="", restored=null) {
+        const id = restored ? restored.id : 'n-'+Math.random().toString(36).substr(2,9);
+        const node = restored || { id, x, y, text, colorIndex:0, completed:false, collapsed:false, width:0, height:0 };
+        if (restored && typeof node.collapsed !== 'boolean') node.collapsed = !!node.collapsed;
+        state.nodes.push(node);
+        const el = document.createElement('div'); el.id = id; el.className = 'node pop-in color-blue';
+        const span = document.createElement('span'); span.className='content'; span.textContent = node.text || "新节点"; el.appendChild(span);
+
+        const collapseToggle = document.createElement('div');
+        collapseToggle.className = 'collapse-toggle';
+        collapseToggle.onclick = (e) => { e.stopPropagation(); toggleCollapse(id); };
+        el.appendChild(collapseToggle);
+
+        const handle = document.createElement('div'); handle.className='link-handle';
+        handle.onmousedown = (e) => startLinking(e, id); handle.ontouchstart = (e) => startLinking(e, id); el.appendChild(handle);
+        el.onmousedown = (e) => startDragNode(e, id); el.ontouchstart = (e) => startDragNode(e, id);
+        el.addEventListener('click', (e) => handleNodeClick(e, id));
+        el.oncontextmenu = (e) => handleRightClickNode(e, id);
+        let timer; el.addEventListener('touchstart', (e) => { timer = setTimeout(()=>handleRightClickNode(e,id), 500); }, {passive:false});
+        el.addEventListener('touchend', ()=>clearTimeout(timer)); el.addEventListener('touchmove', ()=>clearTimeout(timer));
+        nodesLayer.appendChild(el);
+        if(!node.text && !restored) editNodeText(id);
+        if(restored) updateNodeVisuals(node); else saveData();
+        updateNodePosition(node);
+        updateCollapseToggleVisibility();
+        recomputeHiddenNodes();
+        return id;
+    }
+    function startDragNode(e, id) {
+        if(e.target.closest('.link-handle') || e.target.tagName==='INPUT') return;
+        e.stopPropagation(); const { clientX, clientY } = getEventClientXY(e); const { x: cx, y: cy } = toAppXY(clientX, clientY);
+        state.isDraggingNode = true; state.draggedNodeId = id; state.nodeDragStartPos = { ...state.nodes.find(n=>n.id===id) }; recordState();
+        const world = screenToWorld(cx, cy); const node = state.nodes.find(n=>n.id===id); state.dragOffset = { x: world.x - node.x, y: world.y - node.y };
+    }
+    function startLinking(e, id) {
+        e.stopPropagation(); e.preventDefault(); const { clientX, clientY } = getEventClientXY(e); const { x: cx, y: cy } = toAppXY(clientX, clientY);
+        state.isLinking = true; state.linkingSourceId = id; state.linkingStartScreenPos = { x: cx, y: cy }; recordState();
+        state.linkingMousePos = screenToWorld(cx, cy); e.target.classList.add('dragging');
+    }
+    function handleGlobalMouseMove(e) {
+        const { x: cx, y: cy } = toAppXY(e.clientX, e.clientY);
+        if (state.isPanning) {
+            state.view.x = state.panStartView.x + (cx - state.panStart.x); state.view.y = state.panStartView.y + (cy - state.panStart.y); updateViewTransform(); return;
+        }
+        if (state.isDraggingNode && state.draggedNodeId) {
+            const node = state.nodes.find(n=>n.id===state.draggedNodeId);
+            if(node) { const world = screenToWorld(cx, cy); node.x = world.x - state.dragOffset.x; node.y = world.y - state.dragOffset.y; updateNodePosition(node); }
+        }
+        if (state.isLinking) state.linkingMousePos = screenToWorld(cx, cy);
+    }
+    function handleGlobalMouseUp(e) {
+        if(state.isPanning) state.isPanning = false;
+        if(state.isDraggingNode) {
+            const node = state.nodes.find(n=>n.id===state.draggedNodeId);
+            if(node && state.nodeDragStartPos) { if(Math.abs(node.x-state.nodeDragStartPos.x)<2 && Math.abs(node.y-state.nodeDragStartPos.y)<2) state.history.undo.pop(); }
+            state.isDraggingNode = false; state.draggedNodeId = null; state.nodeDragStartPos = null; saveData();
+        }
+        if(state.isLinking) {
+            const target = document.elementFromPoint(e.clientX, e.clientY)?.closest('.node');
+            if(target && target.id !== state.linkingSourceId) { createLink(state.linkingSourceId, target.id); saveData(); }
+            else {
+                const { x: ax, y: ay } = toAppXY(e.clientX, e.clientY);
+                let dist = 999; if(state.linkingStartScreenPos) dist = Math.hypot(ax - state.linkingStartScreenPos.x, ay - state.linkingStartScreenPos.y);
+                if(dist < 5) autoCreateChildNode(state.linkingSourceId); else state.history.undo.pop();
+            }
+            document.querySelector(`#${state.linkingSourceId} .link-handle`)?.classList.remove('dragging');
+            state.isLinking = false; state.linkingSourceId = null; state.linkingStartScreenPos = null;
+        }
+    }
+    function handleGlobalTouchMove(e) { if(state.isDraggingNode || state.isLinking) { e.preventDefault(); handleGlobalMouseMove({clientX:e.touches[0].clientX, clientY:e.touches[0].clientY}); } }
+    function handleGlobalTouchEnd(e) { handleGlobalMouseUp({clientX:e.changedTouches[0].clientX, clientY:e.changedTouches[0].clientY}); }
+    function handleClickNode(e, id) { e.stopPropagation(); if(e.target.tagName!=='INPUT') highlightNetwork(id); }
+    function handleDblClickNode(e, id) { e.stopPropagation(); editNodeText(id); }
+    function handleNodeClick(e, id) {
+        if (e.target.closest('.link-handle') || e.target.tagName === 'INPUT') return;
+        e.stopPropagation();
+
+        const existing = nodeClickTimers.get(id);
+        if (existing) {
+            clearTimeout(existing);
+            nodeClickTimers.delete(id);
+        }
+
+        if (e.detail >= 3) {
+            const node = state.nodes.find(n => n.id === id);
+            if (!node || node.completed) return;
+            recordState();
+            node.colorIndex = (Number.isInteger(node.colorIndex) ? node.colorIndex : 0) + 1;
+            node.colorIndex = node.colorIndex % COLORS.length;
+            updateNodeVisuals(node);
+            saveData();
+            return;
+        }
+
+        const timer = setTimeout(() => {
+            nodeClickTimers.delete(id);
+            if (e.detail === 2) editNodeText(id);
+            else highlightNetwork(id);
+        }, 220);
+
+        nodeClickTimers.set(id, timer);
+    }
+    function handleRightClickNode(e, id) {
+        e.preventDefault(); const now = Date.now();
+        if(now - state.lastRightClickTime < 300 && state.lastRightClickId === id) { recordState(); deleteNode(id); }
+        else { const node = state.nodes.find(n=>n.id===id); if(node) { recordState(); node.completed = !node.completed; updateNodeVisuals(node); saveData(); } }
+        state.lastRightClickTime = now; state.lastRightClickId = id;
+    }
+    function editNodeText(id) {
+        const el = document.getElementById(id); const span = el.querySelector('.content');
+        const input = document.createElement('input'); input.type='text'; input.value=span.textContent; input.className='node-input';
+        span.style.display='none'; el.appendChild(input); input.focus(); input.select();
+        const save = () => {
+            const txt = input.value.trim() || "未命名"; const node = state.nodes.find(n=>n.id===id);
+            if(node && node.text!==txt) { recordState(); node.text=txt; saveData(); }
+            span.textContent=txt; span.style.display='inline'; input.remove(); updateNodePosition(node);
+        };
+        input.onblur = save; input.onkeydown = (e) => { if(e.key==='Enter') input.blur(); };
+    }
+    function createLink(from, to) {
+        if(!state.links.some(l=>(l.from===from&&l.to===to)||(l.from===to&&l.to===from))) state.links.push({from,to});
+        updateCollapseToggleVisibility();
+        recomputeHiddenNodes();
+    }
+    function deleteNode(id) {
+        state.links = state.links.filter(l=>l.from!==id && l.to!==id); state.nodes = state.nodes.filter(n=>n.id!==id);
+        document.getElementById(id)?.remove(); saveData();
+        updateCollapseToggleVisibility();
+        recomputeHiddenNodes();
+    }
+    function deleteLink(lid) {
+        const [f,t] = lid.split('@@');
+        state.links = state.links.filter(l=>!(l.from===f && l.to===t));
+        saveData();
+        updateCollapseToggleVisibility();
+        recomputeHiddenNodes();
+    }
+    function getLinkId(l) { return `${l.from}@@${l.to}`; }
+    function autoCreateChildNode(pid) {
+        const p = state.nodes.find(n=>n.id===pid); if(!p) return;
+        const nid = createNode(p.x+250, p.y+(Math.random()-0.5)*100, ""); createLink(pid, nid); saveData();
+    }
+    function highlightNetwork(cid) {
+        state.activeHighlightId = cid;
+
+        const outgoing = buildOutgoingMap();
+        const neighbors = buildNeighborMap();
+
+        const related = new Set();
+
+        const direct = neighbors.get(cid) || [];
+        for (const d of direct) related.add(d);
+
+        const descendants = getDescendants(cid, outgoing);
+        for (const d of descendants) related.add(d);
+
+        document.querySelectorAll('.node').forEach(el => {
+            el.classList.remove('selected', 'related', 'dimmed');
+            if (state.hiddenNodeIds?.has(el.id)) return;
+            if (el.id === cid) {
+                el.classList.add('selected');
+            } else if (related.has(el.id)) {
+                el.classList.add('related');
+            } else {
+                el.classList.add('dimmed');
+            }
+        });
+    }
+    function clearHighlight() {
+        state.activeHighlightId = null;
+        document.querySelectorAll('.node').forEach(el => el.classList.remove('selected','related','dimmed'));
+    }
+    function updateNodePosition(n) { const el = document.getElementById(n.id); if(el) { el.style.left=n.x+'px'; el.style.top=n.y+'px'; const r=el.getBoundingClientRect(); n.width=r.width; n.height=r.height; } }
+    function updateNodeVisuals(n) {
+        const el = document.getElementById(n.id); if(!el) return;
+        el.classList.remove(...COLORS, 'status-completed', 'collapsed');
+        if (n.completed) el.classList.add('status-completed'); else el.classList.add(COLORS[n.colorIndex]);
+        if (n.collapsed) el.classList.add('collapsed');
+    }
+    function mockPayment(provider) {
+        if (!confirm(`确定使用 ${provider === 'alipay' ? '支付宝' : '微信'} 支付 5元 订阅 PRO 版吗？\n(演示模式：点击确定直接成功)`)) return;
+        sb.from('profiles').update({ subscription_status: 'premium', subscription_end_date: new Date(Date.now() + 30*24*60*60*1000).toISOString() }).eq('id', currentUser.id)
+            .then(({error}) => { if (error) alert('支付处理失败：' + formatErrorMessage(error, '请稍后重试')); else { alert('支付成功！您已成为 PRO 会员。'); location.reload(); } });
+    }
+    function toggleProfile() { document.getElementById('profile-modal').classList.toggle('hidden'); }
+    
+    function checkLinkClick(x, y) {
+        const t = 10/state.view.zoom; for(const l of state.links) { const n1=state.nodes.find(n=>n.id===l.from), n2=state.nodes.find(n=>n.id===l.to); if(n1&&n2 && isPointNearBezier(x,y,n1.x,n1.y,n2.x,n2.y,t)) return l; } return null;
+    }
+    function isPointNearBezier(px, py, x1, y1, x2, y2, t) {
+        const dist = Math.abs(x2-x1)*0.5; const cp = Math.max(dist, 50); for(let i=0;i<=1;i+=0.05) { const tx = cubicBezier(i,x1,x1+cp,x2-cp,x2); const ty = cubicBezier(i,y1,y1,y2,y2); if(Math.hypot(px-tx,py-ty)<t) return true; } return false;
+    }
+    function cubicBezier(t,p0,p1,p2,p3) { const u=1-t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }
+    function renderAll() { document.getElementById('nodes-layer').innerHTML=''; ctx.clearRect(0,0,canvas.width,canvas.height); }
+
+    bindAuthEnterKeys();
+    checkSession();
+</script>
+</body>
+</html>
